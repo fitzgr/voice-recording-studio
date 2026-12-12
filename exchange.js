@@ -4,7 +4,7 @@ const el=id=>document.getElementById(id), receiver=!!el('createInvite'), say=s=>
 function log(s){let e=el('diagnostics');e.textContent=(e.textContent+new Date().toLocaleTimeString()+' '+s+'\n').split('\n').slice(-200).join('\n');e.scrollTop=e.scrollHeight}
 el('copyDiagnostics').onclick=async()=>{try{await navigator.clipboard.writeText(el('diagnostics').textContent);say('Diagnostics copied')}catch(e){say('Clipboard unavailable; select and copy the diagnostic text.')}};
 if(typeof BUILD_SHA!=='undefined'&&/^[a-f0-9]{40}$/.test(BUILD_SHA)){el('build').textContent='Build '+BUILD_SHA.slice(0,8);el('sourceCommit').href='https://github.com/fitzgr/voice_clone_01/commit/'+BUILD_SHA}
-log('Exchange 1.28 | '+(receiver?'receiver':'sender')+' | online='+navigator.onLine);
+log('Exchange 1.29 | '+(receiver?'receiver':'sender')+' | online='+navigator.onLine);
 
 let pc,dc,expected,root,approved=false,remoteApproved=false,pending=null,ack=null,running=false,expires=0,sessionId='',senderAssignment=null;
 const hash=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');
@@ -35,9 +35,17 @@ function waitAck(h){return new Promise((resolve,reject)=>{let timer=setTimeout((
 async function guarded(fn){try{await fn()}catch(e){fail(e)}}
 el('disconnect').onclick=()=>{close();say('Disconnected')};
 if(receiver){
-el('expected').onchange=()=>guarded(async()=>{close();expected=parse(await el('expected').files[0].text());if(!valid(expected))throw Error('Invalid assignment');say('Assignment loaded: '+expected.name)});
-el('destination').onclick=()=>guarded(async()=>{close();root=await showDirectoryPicker({mode:'readwrite'});el('destName').textContent=root.name});
-el('createInvite').onclick=()=>guarded(async()=>{if(!root||!valid(expected))throw Error('Choose folder and original assignment first');el('invite').value='';say('Creating secure invitation...');setup();sessionId=crypto.randomUUID();expires=Date.now()+30*60000;attach(pc.createDataChannel('recordings',{ordered:true}));await pc.setLocalDescription(await pc.createOffer());await gather();el('invite').value=json({version:1,id:sessionId,assignment:expected.id,expires,sdp:pc.localDescription.toJSON()});say('Invitation ready; expires in 30 minutes.')});
+let rememberedRoot=null, receiverDb=null, configRevision=0;
+function openReceiverDb(){return new Promise((ok,no)=>{let r=indexedDB.open('remote-studio-receiver-v1',1);r.onupgradeneeded=()=>r.result.createObjectStore('settings');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}
+function config(type,fn){return new Promise((ok,no)=>{let t=receiverDb.transaction('settings',type),r=fn(t.objectStore('settings'));t.oncomplete=()=>ok(r.result);t.onerror=t.onabort=()=>no(t.error)})}
+function assignmentLabel(name){el('expectedName').textContent=name+' | '+(expected.name||expected.id)}
+function folderLabel(){el('destName').textContent=root?'Receiving folder: '+root.name:rememberedRoot?'Remembered folder: '+rememberedRoot.name+' (permission required)':'No receiving folder selected';el('reconnectDestination').hidden=!rememberedRoot||!!root}
+const ready=(async()=>{try{receiverDb=await openReceiverDb();let rev=configRevision,a=await config('readonly',s=>s.get('assignment')),h=await config('readonly',s=>s.get('folder'));if(rev!==configRevision)return;if(valid(a?.data)){expected=a.data;assignmentLabel(a.filename||'Remembered assignment')}if(h){rememberedRoot=h;folderLabel();if(await h.queryPermission({mode:'readwrite'})==='granted'&&rev===configRevision){root=h;folderLabel()}}log('Receiver configuration restored')}catch(e){log('Receiver settings unavailable: '+e.name)}})();
+el('chooseExpected').onclick=()=>el('expected').click();
+el('expected').onchange=()=>guarded(async()=>{await ready;let f=el('expected').files[0];if(!f)return;let a=parse(await f.text());if(!valid(a))throw Error('Invalid assignment');close();configRevision++;expected=a;assignmentLabel(f.name);el('expected').value='';if(receiverDb)try{await config('readwrite',s=>s.put({data:a,filename:f.name},'assignment'))}catch(e){log('Could not persist assignment: '+e.name)}say('Assignment loaded: '+expected.name)});
+el('destination').onclick=()=>guarded(async()=>{let h=await showDirectoryPicker({mode:'readwrite'});await ready;close();configRevision++;root=rememberedRoot=h;folderLabel();if(receiverDb)try{await config('readwrite',s=>s.put(h,'folder'))}catch(e){log('Could not persist receiving folder: '+e.name)}say('Receiving folder selected')});
+el('reconnectDestination').onclick=()=>guarded(async()=>{let h=rememberedRoot;if(!h)return;if(await h.requestPermission({mode:'readwrite'})!=='granted'){say('Folder permission not granted');return}close();root=h;folderLabel();say('Receiving folder reconnected')});
+el('createInvite').onclick=()=>guarded(async()=>{await ready;if(!root||!valid(expected))throw Error('Choose folder and original assignment first');el('invite').value='';say('Creating secure invitation...');setup();sessionId=crypto.randomUUID();expires=Date.now()+30*60000;attach(pc.createDataChannel('recordings',{ordered:true}));await pc.setLocalDescription(await pc.createOffer());await gather();el('invite').value=json({version:1,id:sessionId,assignment:expected.id,expires,sdp:pc.localDescription.toJSON()});say('Invitation ready; expires in 30 minutes.')});
 el('approve').onclick=()=>guarded(async()=>{let a=parse(el('answer').value);if(!pc||a.id!==sessionId||Date.now()>expires||a.sdp?.type!=='answer')throw Error('Invalid or expired response');await pc.setRemoteDescription(a.sdp);say('Connecting...')});
 el('authorize').onclick=()=>guarded(async()=>{if(!confirm('Have you compared the verification code with the announcer? Authorize files for this assignment?'))return;approved=true;send({type:'approved'});el('authorize').disabled=true;say('Authorized; waiting for recordings.')});
 }else{
