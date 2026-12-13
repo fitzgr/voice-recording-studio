@@ -4,7 +4,7 @@ const el=id=>document.getElementById(id), receiver=!!el('createInvite'), say=s=>
 function log(s){let e=el('diagnostics');e.textContent=(e.textContent+new Date().toLocaleTimeString()+' '+s+'\n').split('\n').slice(-200).join('\n');e.scrollTop=e.scrollHeight}
 el('copyDiagnostics').onclick=async()=>{try{await navigator.clipboard.writeText(el('diagnostics').textContent);say('Diagnostics copied')}catch(e){say('Clipboard unavailable; select and copy the diagnostic text.')}};
 
-log('Exchange 1.41 | '+(receiver?'receiver':'sender')+' | online='+navigator.onLine);
+log('Exchange 1.42 | '+(receiver?'receiver':'sender')+' | online='+navigator.onLine);
 
 let pc,dc,expected,root,approved=false,remoteApproved=false,pending=null,ack=null,running=false,expires=0,sessionId='',senderAssignment=null;
 const hash=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');
