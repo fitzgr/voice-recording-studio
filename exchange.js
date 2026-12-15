@@ -4,7 +4,7 @@ const el=id=>document.getElementById(id), receiver=!!el('createInvite'), say=s=>
 function log(s){let e=el('diagnostics');e.textContent=(e.textContent+new Date().toLocaleTimeString()+' '+s+'\n').split('\n').slice(-200).join('\n');e.scrollTop=e.scrollHeight}
 el('copyDiagnostics').onclick=async()=>{try{await navigator.clipboard.writeText(el('diagnostics').textContent);say('Diagnostics copied')}catch(e){say('Clipboard unavailable; select and copy the diagnostic text.')}};
 
-log('Exchange 1.45 | '+(receiver?'receiver':'sender')+' | online='+navigator.onLine);
+log('Exchange 1.46 | '+(receiver?'receiver':'sender')+' | online='+navigator.onLine);
 
 let pc,dc,expected,root,approved=false,remoteApproved=false,pending=null,ack=null,running=false,expires=0,sessionId='',senderAssignment=null;
 const hash=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');
@@ -15,8 +15,8 @@ function send(x){if(dc?.readyState!=='open')throw Error('Not connected');dc.send
 async function code(){const a=pc.localDescription.sdp.match(/a=fingerprint:([^\r\n]+)/)?.[1],b=pc.remoteDescription.sdp.match(/a=fingerprint:([^\r\n]+)/)?.[1];if(!a||!b)throw Error('Missing certificate fingerprint');el('pairCode').textContent='Compare this verification code by phone: '+(await hash(new TextEncoder().encode([a,b].sort().join('|')+'|'+sessionId))).slice(0,16)}
 function setup(){close();pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});pc.onicecandidate=e=>{if(e.candidate)log('ICE candidate: '+(e.candidate.type||'unknown')+' / '+(e.candidate.protocol||'unknown'));else log('ICE candidate gathering ended')};pc.onicecandidateerror=e=>log('ICE server error '+e.errorCode+' (address omitted)');pc.onicegatheringstatechange=()=>log('ICE gathering: '+pc?.iceGatheringState);pc.oniceconnectionstatechange=()=>log('ICE connection: '+pc?.iceConnectionState);pc.onsignalingstatechange=()=>log('Signaling: '+pc?.signalingState);const owner=pc;pc.onconnectionstatechange=()=>{if(owner!==pc)return;log('Connection: '+pc?.connectionState);if(pc&&['failed','closed'].includes(pc.connectionState))fail(Error('Direct connection failed or closed. Create a fresh invitation.'))};return pc}
 async function gather(){
-const p=pc,bar=el('discoveryProgress'),label=el('discoveryTime'),started=Date.now();bar.hidden=false;bar.value=0;say('Discovering network addresses...');
-const tick=()=>{let sec=Math.floor((Date.now()-started)/1000);bar.value=Math.min(45,sec);label.textContent='Network discovery: '+sec+' / 45 seconds'};
+const p=pc,label=el('discoveryTime'),started=Date.now();say('Discovering network addresses...');
+const tick=()=>{let sec=Math.floor((Date.now()-started)/1000);label.textContent='Network discovery: '+sec+' / 45 seconds'};
 tick();let interval=setInterval(tick,250);
 try{
   await new Promise((resolve,reject)=>{
@@ -46,7 +46,7 @@ try{
     p.addEventListener('icegatheringstatechange',check);
     check();
   });
-  if(!/a=candidate:/m.test(p.localDescription?.sdp||''))throw Error('No network candidates discovered');bar.value=45;label.textContent=p.iceGatheringState==='complete'?'Discovery finished':'Using available network addresses';log('Network candidates available: '+(p.localDescription.sdp.match(/a=candidate:/g)||[]).length)}finally{clearInterval(interval);bar.hidden=true}
+  if(!/a=candidate:/m.test(p.localDescription?.sdp||''))throw Error('No network candidates discovered');label.textContent=p.iceGatheringState==='complete'?'Discovery finished':'Using available network addresses';log('Network candidates available: '+(p.localDescription.sdp.match(/a=candidate:/g)||[]).length)}finally{clearInterval(interval)}
 }
 function attach(c){dc=c;c.binaryType='arraybuffer';c.onopen=async()=>{try{if(Date.now()>expires)throw Error('Invitation expired');await code();say('Connected. Compare verification codes before approving.');if(receiver)el('authorize').disabled=false}catch(e){fail(e)}};c.onclose=()=>{if(dc===c){close();say('Disconnected. Saved files remain intact.')}};c.onerror=()=>fail(Error('Data channel error'));let queue=Promise.resolve();c.onmessage=e=>{queue=queue.then(()=>message(e.data)).catch(fail)}}
 function valid(a){return a?.version===1&&/^[a-zA-Z0-9-]{1,80}$/.test(a.id)&&Array.isArray(a.sessions)&&a.sessions.length&&a.sessions.every(s=>/^[a-z0-9_]{1,100}$/.test(s.id)&&Array.isArray(s.prompts)&&s.prompts.every(p=>typeof p==='string'))}
@@ -80,10 +80,12 @@ el('createInvite').onclick=async()=>{
   if(button.disabled)return;
   const label=button.textContent;
   button.disabled=true;
+  const progress=el('discoveryProgress');
+  progress.hidden=false;
+  el('discoveryTime').textContent=receiver?'Preparing invitation...':'Preparing response...';
   button.textContent='Creating invitation...';
   const status=el('inviteStatus');
   status.textContent='Checking assignment and receiving folder...';
-  el('discoveryTime').textContent='';
   try{
     await ready;
     if(!root||!valid(expected))throw Error('Choose folder and original assignment first');
@@ -106,6 +108,8 @@ el('createInvite').onclick=async()=>{
     fail(e);
     status.textContent='Invitation failed: '+(e.message||String(e))+'. Check Connection diagnostics below and retry.';
   }finally{
+    progress.hidden=true;
+    el('discoveryTime').textContent='';
     button.disabled=false;
     button.textContent=label;
   }
@@ -118,6 +122,9 @@ el('acceptInvite').onclick=async()=>{
   const button=el('acceptInvite');
   if(button.disabled)return;
   button.disabled=true;
+  const progress=el('discoveryProgress');
+  progress.hidden=false;
+  el('discoveryTime').textContent=receiver?'Preparing invitation...':'Preparing response...';
   let peer;
   try{
     if(!assignment||busy||!el('consent').checked)throw Error('Load assignment, confirm consent and finish current recording');let a=parse(el('invite').value);if(a.version!==1||a.assignment!==assignment.id||a.sdp?.type!=='offer'||Date.now()>a.expires||a.expires>Date.now()+151*60000)throw Error('Invalid or expired invitation');
@@ -139,6 +146,8 @@ el('acceptInvite').onclick=async()=>{
   }catch(e){
     if(!peer || peer===pc)fail(e);
   }finally{
+    progress.hidden=true;
+    el('discoveryTime').textContent='';
     button.disabled=false;
   }
 };
