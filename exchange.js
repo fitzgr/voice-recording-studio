@@ -1,10 +1,10 @@
 'use strict';
 (()=>{
-const el=id=>document.getElementById(id), receiver=!!el('createInvite'), say=s=>{el('transferStatus').textContent=s;log(s)};
+const el=id=>document.getElementById(id), receiver=!!el('createInvite'), say=s=>{if(receiver && el('inviteStatus'))el('inviteStatus').textContent=s;el('transferStatus').textContent=s;log(s)};
 function log(s){let e=el('diagnostics');e.textContent=(e.textContent+new Date().toLocaleTimeString()+' '+s+'\n').split('\n').slice(-200).join('\n');e.scrollTop=e.scrollHeight}
 el('copyDiagnostics').onclick=async()=>{try{await navigator.clipboard.writeText(el('diagnostics').textContent);say('Diagnostics copied')}catch(e){say('Clipboard unavailable; select and copy the diagnostic text.')}};
 
-log('Exchange 1.43 | '+(receiver?'receiver':'sender')+' | online='+navigator.onLine);
+log('Exchange 1.44 | '+(receiver?'receiver':'sender')+' | online='+navigator.onLine);
 
 let pc,dc,expected,root,approved=false,remoteApproved=false,pending=null,ack=null,running=false,expires=0,sessionId='',senderAssignment=null;
 const hash=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');
@@ -47,7 +47,41 @@ el('chooseExpected').onclick=()=>el('expected').click();
 el('expected').onchange=()=>guarded(async()=>{await ready;let f=el('expected').files[0];if(!f)return;let a=parse(await f.text());if(!valid(a))throw Error('Invalid assignment');close();configRevision++;expected=a;assignmentLabel(f.name);el('expected').value='';if(receiverDb)try{await config('readwrite',s=>s.put({data:a,filename:f.name},'assignment'))}catch(e){log('Could not persist assignment: '+e.name)}say('Assignment loaded: '+expected.name)});
 el('destination').onclick=()=>guarded(async()=>{let h=await showDirectoryPicker({mode:'readwrite'});await ready;close();configRevision++;root=rememberedRoot=h;folderLabel();if(receiverDb)try{await config('readwrite',s=>s.put(h,'folder'))}catch(e){log('Could not persist receiving folder: '+e.name)}say('Receiving folder selected')});
 el('reconnectDestination').onclick=()=>guarded(async()=>{let h=rememberedRoot;if(!h)return;if(await h.requestPermission({mode:'readwrite'})!=='granted'){say('Folder permission not granted');return}close();root=h;folderLabel();say('Receiving folder reconnected')});
-el('createInvite').onclick=()=>guarded(async()=>{await ready;if(!root||!valid(expected))throw Error('Choose folder and original assignment first');el('invite').value='';say('Creating secure invitation...');setup();sessionId=crypto.randomUUID();expires=Date.now()+150*60000;attach(pc.createDataChannel('recordings',{ordered:true}));await pc.setLocalDescription(await pc.createOffer());await gather();el('invite').value=json({version:1,id:sessionId,assignment:expected.id,expires,sdp:pc.localDescription.toJSON()});el('copyInvite').disabled=false;el('expiryInfo').textContent='Expires at '+new Date(expires).toLocaleTimeString();say('Invitation ready; expires in 2.5 hours.')});
+el('createInvite').onclick=async()=>{
+  const button=el('createInvite');
+  if(button.disabled)return;
+  const label=button.textContent;
+  button.disabled=true;
+  button.textContent='Creating invitation...';
+  const status=el('inviteStatus');
+  status.textContent='Checking assignment and receiving folder...';
+  el('discoveryTime').textContent='';
+  try{
+    await ready;
+    if(!root||!valid(expected))throw Error('Choose folder and original assignment first');
+    el('invite').value='';
+    el('answer').value='';
+    say('Creating secure invitation...');
+    setup();
+    sessionId=crypto.randomUUID();
+    expires=Date.now()+150*60000;
+    attach(pc.createDataChannel('recordings',{ordered:true}));
+    await pc.setLocalDescription(await pc.createOffer());
+    await gather();
+    el('invite').value=json({version:1,id:sessionId,assignment:expected.id,expires,sdp:pc.localDescription.toJSON()});
+    el('copyInvite').disabled=false;
+    el('expiryInfo').textContent='Expires at '+new Date(expires).toLocaleTimeString();
+    
+    say('Invitation ready. Copy it below and send it privately.');
+  }catch(e){
+    el('discoveryTime').textContent='';
+    fail(e);
+    status.textContent='Invitation failed: '+(e.message||String(e))+'. Check Connection diagnostics below and retry.';
+  }finally{
+    button.disabled=false;
+    button.textContent=label;
+  }
+};
 el('approve').onclick=()=>guarded(async()=>{let a=parse(el('answer').value);if(!pc||a.id!==sessionId||Date.now()>expires||a.sdp?.type!=='answer')throw Error('Invalid or expired response');await pc.setRemoteDescription(a.sdp);say('Connecting...')});
 el('authorize').onclick=()=>guarded(async()=>{if(!confirm('Have you compared the verification code with the announcer? Authorize files for this assignment?'))return;approved=true;send({type:'approved'});el('authorize').disabled=true;say('Authorized; waiting for recordings.')});
 }else{
