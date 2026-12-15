@@ -4,7 +4,7 @@ const el=id=>document.getElementById(id), receiver=!!el('createInvite'), say=s=>
 function log(s){let e=el('diagnostics');e.textContent=(e.textContent+new Date().toLocaleTimeString()+' '+s+'\n').split('\n').slice(-200).join('\n');e.scrollTop=e.scrollHeight}
 el('copyDiagnostics').onclick=async()=>{try{await navigator.clipboard.writeText(el('diagnostics').textContent);say('Diagnostics copied')}catch(e){say('Clipboard unavailable; select and copy the diagnostic text.')}};
 
-log('Exchange 1.44 | '+(receiver?'receiver':'sender')+' | online='+navigator.onLine);
+log('Exchange 1.45 | '+(receiver?'receiver':'sender')+' | online='+navigator.onLine);
 
 let pc,dc,expected,root,approved=false,remoteApproved=false,pending=null,ack=null,running=false,expires=0,sessionId='',senderAssignment=null;
 const hash=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');
@@ -13,12 +13,40 @@ function close(){if(el('copyInvite'))el('copyInvite').disabled=true;if(el('copyA
 function fail(e){say(e.message||String(e));close()}
 function send(x){if(dc?.readyState!=='open')throw Error('Not connected');dc.send(json(x))}
 async function code(){const a=pc.localDescription.sdp.match(/a=fingerprint:([^\r\n]+)/)?.[1],b=pc.remoteDescription.sdp.match(/a=fingerprint:([^\r\n]+)/)?.[1];if(!a||!b)throw Error('Missing certificate fingerprint');el('pairCode').textContent='Compare this verification code by phone: '+(await hash(new TextEncoder().encode([a,b].sort().join('|')+'|'+sessionId))).slice(0,16)}
-function setup(){close();pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});pc.onicecandidate=e=>{if(e.candidate)log('ICE candidate: '+(e.candidate.type||'unknown')+' / '+(e.candidate.protocol||'unknown'));else log('ICE candidate gathering ended')};pc.onicecandidateerror=e=>log('ICE server error '+e.errorCode+' (address omitted)');pc.onicegatheringstatechange=()=>log('ICE gathering: '+pc?.iceGatheringState);pc.oniceconnectionstatechange=()=>log('ICE connection: '+pc?.iceConnectionState);pc.onsignalingstatechange=()=>log('Signaling: '+pc?.signalingState);pc.onconnectionstatechange=()=>{log('Connection: '+pc?.connectionState);if(pc&&['failed','closed'].includes(pc.connectionState))fail(Error('Direct connection failed or closed. Create a fresh invitation.'))};return pc}
+function setup(){close();pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});pc.onicecandidate=e=>{if(e.candidate)log('ICE candidate: '+(e.candidate.type||'unknown')+' / '+(e.candidate.protocol||'unknown'));else log('ICE candidate gathering ended')};pc.onicecandidateerror=e=>log('ICE server error '+e.errorCode+' (address omitted)');pc.onicegatheringstatechange=()=>log('ICE gathering: '+pc?.iceGatheringState);pc.oniceconnectionstatechange=()=>log('ICE connection: '+pc?.iceConnectionState);pc.onsignalingstatechange=()=>log('Signaling: '+pc?.signalingState);const owner=pc;pc.onconnectionstatechange=()=>{if(owner!==pc)return;log('Connection: '+pc?.connectionState);if(pc&&['failed','closed'].includes(pc.connectionState))fail(Error('Direct connection failed or closed. Create a fresh invitation.'))};return pc}
 async function gather(){
 const p=pc,bar=el('discoveryProgress'),label=el('discoveryTime'),started=Date.now();bar.hidden=false;bar.value=0;say('Discovering network addresses...');
 const tick=()=>{let sec=Math.floor((Date.now()-started)/1000);bar.value=Math.min(45,sec);label.textContent='Network discovery: '+sec+' / 45 seconds'};
 tick();let interval=setInterval(tick,250);
-try{await new Promise((ok,no)=>{let timer;function finish(err){clearTimeout(timer);p.removeEventListener('icegatheringstatechange',check);err?no(err):ok()}function check(){if(pc!==p||p.signalingState==='closed')finish(Error('Discovery cancelled'));else if(p.iceGatheringState==='complete')finish()}timer=setTimeout(()=>{if(pc!==p||p.signalingState==='closed')return finish(Error('Discovery cancelled'));if(/a=candidate:/m.test(p.localDescription?.sdp||'')){log('Discovery deadline reached; using available candidates');finish()}else finish(Error('Network discovery timed out without candidates'))},45000);p.addEventListener('icegatheringstatechange',check);check()});if(!/a=candidate:/m.test(p.localDescription?.sdp||''))throw Error('No network candidates discovered');bar.value=45;label.textContent='Discovery finished';log('Network candidates available: '+(p.localDescription.sdp.match(/a=candidate:/g)||[]).length)}finally{clearInterval(interval);bar.hidden=true}
+try{
+  await new Promise((resolve,reject)=>{
+    let timer;
+    function finish(error){
+      clearInterval(timer);
+      p.removeEventListener('icegatheringstatechange',check);
+      error ? reject(error) : resolve();
+    }
+    function check(){
+      if(pc!==p || p.signalingState==='closed')return finish(Error('Discovery cancelled'));
+      const elapsed=Date.now()-started;
+      const sdp=p.localDescription?.sdp||'';
+      if(p.iceGatheringState==='complete')return finish();
+      // The answering browser starts connectivity checks before the manual reply.
+      // Take a snapshot once a mapped address is available, without stopping ICE.
+      if(!receiver && elapsed>=500 && /^a=candidate:.* typ srflx\b/m.test(sdp)){
+        log('Mapped address available. Preparing early response.');
+        return finish();
+      }
+      if(elapsed>=45000){
+        if(/^a=candidate:/m.test(sdp))return finish();
+        finish(Error('Network discovery timed out without candidates'));
+      }
+    }
+    timer=setInterval(check,100);
+    p.addEventListener('icegatheringstatechange',check);
+    check();
+  });
+  if(!/a=candidate:/m.test(p.localDescription?.sdp||''))throw Error('No network candidates discovered');bar.value=45;label.textContent=p.iceGatheringState==='complete'?'Discovery finished':'Using available network addresses';log('Network candidates available: '+(p.localDescription.sdp.match(/a=candidate:/g)||[]).length)}finally{clearInterval(interval);bar.hidden=true}
 }
 function attach(c){dc=c;c.binaryType='arraybuffer';c.onopen=async()=>{try{if(Date.now()>expires)throw Error('Invitation expired');await code();say('Connected. Compare verification codes before approving.');if(receiver)el('authorize').disabled=false}catch(e){fail(e)}};c.onclose=()=>{if(dc===c){close();say('Disconnected. Saved files remain intact.')}};c.onerror=()=>fail(Error('Data channel error'));let queue=Promise.resolve();c.onmessage=e=>{queue=queue.then(()=>message(e.data)).catch(fail)}}
 function valid(a){return a?.version===1&&/^[a-zA-Z0-9-]{1,80}$/.test(a.id)&&Array.isArray(a.sessions)&&a.sessions.length&&a.sessions.every(s=>/^[a-z0-9_]{1,100}$/.test(s.id)&&Array.isArray(s.prompts)&&s.prompts.every(p=>typeof p==='string'))}
@@ -86,7 +114,34 @@ el('approve').onclick=()=>guarded(async()=>{let a=parse(el('answer').value);if(!
 el('authorize').onclick=()=>guarded(async()=>{if(!confirm('Have you compared the verification code with the announcer? Authorize files for this assignment?'))return;approved=true;send({type:'approved'});el('authorize').disabled=true;say('Authorized; waiting for recordings.')});
 }else{
 el('transferOpen').onclick=()=>{if(!assignment||busy)return say('Load an assignment and finish recording first');el('exchange').hidden=false};
-el('acceptInvite').onclick=()=>guarded(async()=>{if(!assignment||busy||!el('consent').checked)throw Error('Load assignment, confirm consent and finish current recording');let a=parse(el('invite').value);if(a.version!==1||a.assignment!==assignment.id||a.sdp?.type!=='offer'||Date.now()>a.expires||a.expires>Date.now()+151*60000)throw Error('Invalid or expired invitation');el('answer').value='';say('Preparing connection response...');setup();senderAssignment=assignment;sessionId=a.id;expires=a.expires;pc.ondatachannel=e=>attach(e.channel);await pc.setRemoteDescription(a.sdp);await pc.setLocalDescription(await pc.createAnswer());await gather();el('answer').value=json({id:sessionId,sdp:pc.localDescription.toJSON()});el('copyAnswer').disabled=false;say('Send response to receiver.')});
+el('acceptInvite').onclick=async()=>{
+  const button=el('acceptInvite');
+  if(button.disabled)return;
+  button.disabled=true;
+  let peer;
+  try{
+    if(!assignment||busy||!el('consent').checked)throw Error('Load assignment, confirm consent and finish current recording');let a=parse(el('invite').value);if(a.version!==1||a.assignment!==assignment.id||a.sdp?.type!=='offer'||Date.now()>a.expires||a.expires>Date.now()+151*60000)throw Error('Invalid or expired invitation');
+    el('answer').value='';
+    say('Preparing connection response...');
+    peer=setup();
+    senderAssignment=assignment;
+    sessionId=a.id;
+    expires=a.expires;
+    peer.ondatachannel=e=>{if(peer===pc)attach(e.channel)};
+    await peer.setRemoteDescription(a.sdp);
+    await peer.setLocalDescription(await peer.createAnswer());
+    if(peer!==pc)return;
+    await gather();
+    if(peer!==pc)return;
+    el('answer').value=json({id:sessionId,sdp:peer.localDescription.toJSON()});
+    el('copyAnswer').disabled=false;
+    say('Response ready. Copy and send it privately now. Ask the receiver to click Connect right away.');
+  }catch(e){
+    if(!peer || peer===pc)fail(e);
+  }finally{
+    button.disabled=false;
+  }
+};
 el('sendFiles').onclick=()=>guarded(async()=>{if(running||busy||!remoteApproved||assignment!==senderAssignment||!el('consent').checked)throw Error('Assignment changed, recording busy or consent missing');if(!confirm('Have you compared verification codes? Send all saved recordings for this assignment?'))return;running=true;lock(true);el('sendFiles').disabled=true;try{let count=0;for(let s of assignment.sessions)for(let i=0;i<s.prompts.length;i++){let b=await get(s.id,i);if(!b)continue;let a=await b.arrayBuffer(),h=await hash(a),p=waitAck(h);send({type:'file',assignment:assignment.id,session:s.id,index:i,size:a.byteLength,hash:h});let r=await p;if(r.result==='ready'){for(let offset=0;offset<a.byteLength;offset+=16384){while(dc&&dc.bufferedAmount>262144)await new Promise(ok=>setTimeout(ok,20));if(!dc||dc.readyState!=='open')throw Error('Disconnected');dc.send(a.slice(offset,offset+16384))}p=waitAck(h);send({type:'end',hash:h});r=await p}if(!['received','unchanged'].includes(r.result))throw Error('Unexpected acknowledgement');say(++count+' recordings verified: '+s.id+' / '+(i+1)+' ('+r.result+')')}send({type:'done',count});say('Complete: '+count+' recordings verified. Local originals retained.')}finally{running=false;lock(false);el('sendFiles').disabled=!remoteApproved}});
 }
 })();
